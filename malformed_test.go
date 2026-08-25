@@ -52,6 +52,15 @@ func openBytes(data []byte) error {
 	return err
 }
 
+func openPDF(t *testing.T, data []byte) *Reader {
+	t.Helper()
+	r, err := NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
 // pad returns a comment line long enough to push a file past the 100-byte
 // window NewReader reads from the end.
 func pad() string { return "%" + strings.Repeat("p", 90) + "\n" }
