@@ -237,3 +237,14 @@ func TestDeepPageTreeInheritsResources(t *testing.T) {
 		t.Errorf("Fonts = %v, want [F1]", got)
 	}
 }
+
+// TestOutlineMalformedReturns verifies that Outline, which has no error
+// return, absorbs the panic resolve raises on a broken reference rather than
+// letting it reach the caller.
+func TestOutlineMalformedReturns(t *testing.T) {
+	r := openPDF(t, xrefTablePDF(
+		"0 2\n0000000000 65535 f \n0009999999 00000 n \n",
+		"<< /Size 2 /Root << /Outlines << /First 1 0 R >> >> >>",
+	))
+	mustNotCrash(t, func() { r.Outline() })
+}
