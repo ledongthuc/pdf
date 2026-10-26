@@ -204,6 +204,18 @@ func (t *xrefTable) truncate(size int64) {
 	}
 }
 
+// clone returns a copy of the table that can be changed without changing t.
+func (t *xrefTable) clone() *xrefTable {
+	c := &xrefTable{dense: append([]xref(nil), t.dense...), n: t.n}
+	if t.sparse != nil {
+		c.sparse = make(map[uint32]xref, len(t.sparse))
+		for id, e := range t.sparse {
+			c.sparse[id] = e
+		}
+	}
+	return c
+}
+
 // checkObjectNumber reports whether x may be used as a cross-reference table
 // index.
 func checkObjectNumber(x int64) error {
@@ -584,6 +596,7 @@ func readXrefTable(r *Reader, b *buffer) (*xrefTable, objptr, dict, error) {
 	if !ok {
 		return nil, objptr{}, nil, fmt.Errorf("malformed PDF: xref table not followed by trailer dictionary")
 	}
+	table = readXrefStm(r, trailer, table)
 
 	err = readPrevXrefs(r, trailer["Prev"], func(b *buffer) (object, error) {
 		if tok := b.readToken(); tok != keyword("xref") {
@@ -598,6 +611,7 @@ func readXrefTable(r *Reader, b *buffer) (*xrefTable, objptr, dict, error) {
 		if !ok {
 			return nil, fmt.Errorf("malformed PDF: xref Prev table not followed by trailer dictionary")
 		}
+		table = readXrefStm(r, prevTrailer, table)
 		return prevTrailer["Prev"], nil
 	})
 	if err != nil {
@@ -616,6 +630,39 @@ func readXrefTable(r *Reader, b *buffer) (*xrefTable, objptr, dict, error) {
 	table.truncate(size)
 
 	return table, objptr{}, trailer, nil
+}
+
+// readXrefStm adds the entries of the cross-reference stream that the trailer
+// of a hybrid-reference file names with /XRefStm. Its table leaves out the
+// objects in object streams, or lists them as free, so that readers without
+// cross-reference streams skip them (PDF 32000-1:2008, §7.5.8.4). The table
+// still describes the rest of the file, so it is kept as it is when the stream
+// cannot be read.
+func readXrefStm(r *Reader, trailer dict, table *xrefTable) (out *xrefTable) {
+	off, ok := trailer["XRefStm"].(int64)
+	if !ok {
+		return table
+	}
+	defer func() {
+		if recover() != nil {
+			out = table
+		}
+	}()
+	b := newBuffer(io.NewSectionReader(r.f, off, r.end-off), off)
+	def, ok := b.readObject().(objdef)
+	if !ok {
+		return table
+	}
+	strm, ok := def.obj.(stream)
+	if !ok || strm.hdr["Type"] != name("XRef") {
+		return table
+	}
+	size, _ := strm.hdr["Size"].(int64)
+	merged, err := readXrefStreamData(r, strm, table.clone(), size)
+	if err != nil {
+		return table
+	}
+	return merged
 }
 
 func readXrefTableData(b *buffer, table *xrefTable) (*xrefTable, error) {
@@ -652,7 +699,7 @@ func readXrefTableData(b *buffer, table *xrefTable) (*xrefTable, error) {
 			if table.n >= maxXrefEntries {
 				return nil, fmt.Errorf("malformed xref table: more than %d entries", maxXrefEntries)
 			}
-			if alloc == "n" && table.get(x).offset == 0 {
+			if alloc == "n" && table.get(x).ptr == (objptr{}) {
 				table.put(x, xref{ptr: objptr{x, uint16(gen)}, offset: int64(off)})
 			}
 		}
