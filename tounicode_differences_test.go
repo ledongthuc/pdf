@@ -7,29 +7,43 @@ import (
 	"testing"
 )
 
-// TestToUnicodeOverDifferences checks that a font whose /Encoding is a
-// dictionary of /Differences with made-up glyph names (/g0, /g1, ...) is
-// decoded through its /ToUnicode CMap. Some producers (seen in Type 3
-// fonts of a bank statement) number glyphs per font, so the same code is a
-// different character in each font and only /ToUnicode says which.
-func TestToUnicodeOverDifferences(t *testing.T) {
-	data := differencesPDF()
-	reader, err := NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		t.Fatal(err)
+// TestToUnicodeOverEncoding checks that a font with a /ToUnicode CMap is
+// decoded through it, whatever its /Encoding says. Some producers (seen in
+// Type 3 fonts of a bank statement) use a dictionary of /Differences with
+// made-up glyph names (/g0, /g1, ...) numbered per font, so the same code is
+// a different character in each font and only /ToUnicode says which. A
+// named encoding is likewise only the fallback (PDF 32000-1, 9.10.2).
+func TestToUnicodeOverEncoding(t *testing.T) {
+	tests := []struct {
+		name     string
+		encoding string
+	}{
+		{"differences", "<< /Type /Encoding /Differences [33 /g1] >>"},
+		{"WinAnsiEncoding", "/WinAnsiEncoding"},
+		{"MacRomanEncoding", "/MacRomanEncoding"},
 	}
-	text, err := reader.Page(1).GetPlainText(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.TrimSpace(text); got != "5ê" {
-		t.Fatalf("text = %q, want %q", got, "5ê")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := toUnicodePDF(tt.encoding)
+			reader, err := NewReader(bytes.NewReader(data), int64(len(data)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, err := reader.Page(1).GetPlainText(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(text); got != "5ê" {
+				t.Fatalf("text = %q, want %q", got, "5ê")
+			}
+		})
 	}
 }
 
-// differencesPDF builds a one-page PDF with two Type 3 fonts that both
-// draw code 0x21: /F1 maps it to "5", /F2 to "ê".
-func differencesPDF() []byte {
+// toUnicodePDF builds a one-page PDF with two Type 3 fonts that both have
+// the given /Encoding and draw code 0x21: their /ToUnicode maps it to "5"
+// in /F1 and to "ê" in /F2.
+func toUnicodePDF(encoding string) []byte {
 	cmap := func(dst string) string {
 		return "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n" +
 			"1 begincodespacerange\n<00> <FF>\nendcodespacerange\n" +
@@ -38,8 +52,8 @@ func differencesPDF() []byte {
 	}
 	font := func(toUnicode int) string {
 		return fmt.Sprintf("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [0.001 0 0 0.001 0 0]"+
-			" /CharProcs << /g1 9 0 R >> /Encoding << /Type /Encoding /Differences [33 /g1] >>"+
-			" /FirstChar 33 /LastChar 33 /Widths [500] /Resources << >> /ToUnicode %d 0 R >>", toUnicode)
+			" /CharProcs << /g1 9 0 R >> /Encoding %s"+
+			" /FirstChar 33 /LastChar 33 /Widths [500] /Resources << >> /ToUnicode %d 0 R >>", encoding, toUnicode)
 	}
 
 	var pdf bytes.Buffer
