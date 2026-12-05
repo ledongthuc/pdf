@@ -264,7 +264,14 @@ func (f *Font) Encoder() TextEncoding {
 }
 
 func (f Font) getEncoder() TextEncoding {
-	// TODO: prefer ToUnicode when present
+	// A /ToUnicode CMap is what the text means (PDF 32000-1, 9.10.2);
+	// /Encoding is only the fallback when it is missing. /Differences names
+	// may be private (/g0, /g1, ...) and say nothing.
+	if toUnicode := f.V.Key("ToUnicode"); toUnicode.Kind() == Stream {
+		if m := readCmap(toUnicode); m != nil {
+			return m
+		}
+	}
 	enc := f.V.Key("Encoding")
 	switch enc.Kind() {
 	case Name:
@@ -286,13 +293,6 @@ func (f Font) getEncoder() TextEncoding {
 			return &nopEncoder{}
 		}
 	case Dict:
-		// A /ToUnicode CMap is what the text means (PDF 32000-1, 9.10.2);
-		// /Differences names may be private (/g0, /g1, ...) and say nothing.
-		if toUnicode := f.V.Key("ToUnicode"); toUnicode.Kind() == Stream {
-			if m := readCmap(toUnicode); m != nil {
-				return m
-			}
-		}
 		return &dictEncoder{enc.Key("Differences")}
 	case Null:
 		return f.charmapEncoding()
