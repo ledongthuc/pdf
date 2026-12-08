@@ -219,6 +219,7 @@ func (f *Font) Encoder() TextEncoding {
 }
 
 func (f Font) getEncoder() TextEncoding {
+	// TODO: prefer ToUnicode when present
 	enc := f.V.Key("Encoding")
 	switch enc.Kind() {
 	case Name:
@@ -231,7 +232,7 @@ func (f Font) getEncoder() TextEncoding {
 			return f.charmapEncoding()
 		case "UniGB-UCS2-H":
 			return &ucs2Encoder{}
-		case "GBK-EUC-H":
+		case "GBK-EUC-H", "GBK-EUC-V":
 			return newGBKEncoder()
 		default:
 			if DebugOn {
@@ -325,6 +326,8 @@ type xTextEncoder struct {
 }
 
 func (e *xTextEncoder) Decode(raw string) (text string) {
+	// Official decoders generally do not return errors
+	// when they encounter bad bytes, so the fallback is rarely triggered.
 	var err error
 	text, err = e.decoder.String(raw)
 	if err != nil {
