@@ -318,21 +318,21 @@ func (e *ucs2Encoder) Decode(raw string) (text string) {
 }
 
 func newGBKEncoder() TextEncoding {
-	return &xTextEncoder{decoder: simplifiedchinese.GBK.NewDecoder()}
+	return &xTextEncoder{enc: simplifiedchinese.GBK}
 }
 
 type xTextEncoder struct {
-	decoder *encoding.Decoder
+	enc encoding.Encoding
 }
 
 func (e *xTextEncoder) Decode(raw string) (text string) {
 	// Official decoders generally do not return errors
 	// when they encounter bad bytes, so the fallback is rarely triggered.
 	var err error
-	text, err = e.decoder.String(raw)
+	text, err = e.enc.NewDecoder().String(raw)
 	if err != nil {
 		if DebugOn {
-			println("xText decode error:", err)
+			fmt.Println("xText decode error:", err)
 		}
 		return raw
 	}
