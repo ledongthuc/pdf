@@ -93,7 +93,7 @@ func (r *Reader) GetPlainText() (reader io.Reader, err error) {
 	// NumPage, Page and Fonts as well as inside Page.GetPlainText.
 	defer func() {
 		if e := recover(); e != nil {
-			reader, err = &bytes.Buffer{}, fmt.Errorf("malformed PDF: %v", e)
+			reader, err = nil, fmt.Errorf("malformed PDF: %v", e)
 		}
 	}()
 

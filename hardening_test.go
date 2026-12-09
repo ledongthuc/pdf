@@ -197,8 +197,12 @@ func TestObjectStreamHeaderCycle(t *testing.T) {
 		if err != nil {
 			return
 		}
-		if _, err := r.GetPlainText(); err == nil {
+		rd, err := r.GetPlainText()
+		if err == nil {
 			t.Error("GetPlainText: got nil error, want the cycle reported")
+		}
+		if rd != nil {
+			t.Error("GetPlainText: got a reader with the error, want nil")
 		}
 	})
 }
