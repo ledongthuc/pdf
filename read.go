@@ -682,7 +682,8 @@ type Value struct {
 	ptr  objptr
 	data interface{}
 	// depth is the object stream nesting at which the value was resolved,
-	// carried so that references followed from it keep counting.
+	// carried so that references followed from it, such as an object
+	// stream's own header keys, keep counting instead of restarting at zero.
 	depth int
 }
 
@@ -949,13 +950,9 @@ func (r *Reader) resolve(parent objptr, x interface{}) Value {
 	return r.resolveAt(parent, x, 0)
 }
 
-// resolveAt resolves x, tracking how deeply it has recursed through object
-// streams. The depth is a parameter, and travels on the Values resolved here,
-// rather than being Reader state so that a Reader stays immutable once opened
-// and remains safe to read from concurrently. Carrying it on the Value matters:
-// an object stream's own header (/N, /First, /Length, /Extends) is read
-// through Key, and a reference there back into the stream would otherwise
-// restart the count at zero and recurse until the stack is gone.
+// resolveAt resolves x at the given object stream nesting depth. The depth is
+// not Reader state, so a Reader stays safe to read from concurrently; see
+// Value.depth for why it travels on the Value.
 func (r *Reader) resolveAt(parent objptr, x interface{}, depth int) Value {
 	if ptr, ok := x.(objptr); ok {
 		xref := r.xref.get(ptr.id)

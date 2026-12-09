@@ -192,7 +192,8 @@ func TestFontEncoderCaches(t *testing.T) {
 }
 
 func TestBuildOutline(t *testing.T) {
-	entry := testValue(dict{
+	r := &Reader{}
+	r.trailer = dict{name("Root"): dict{name("Outlines"): dict{
 		name("Title"): "Root",
 		name("First"): dict{
 			name("Title"): "Chapter 1",
@@ -200,10 +201,9 @@ func TestBuildOutline(t *testing.T) {
 				name("Title"): "Chapter 2",
 			},
 		},
-	})
+	}}}
 
-	w := outlineWalk{budget: maxOutlineNodes, seen: make(map[objptr]bool)}
-	got := w.build(entry, 0)
+	got := r.Outline()
 	want := Outline{
 		Title: "Root",
 		Child: []Outline{
@@ -212,6 +212,6 @@ func TestBuildOutline(t *testing.T) {
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("buildOutline = %+v, want %+v", got, want)
+		t.Fatalf("Outline = %+v, want %+v", got, want)
 	}
 }

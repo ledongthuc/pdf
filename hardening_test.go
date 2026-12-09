@@ -7,7 +7,6 @@ package pdf
 import (
 	"bytes"
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -18,14 +17,12 @@ import (
 func TestSparseXrefIndexAllocation(t *testing.T) {
 	data := xrefStreamPDF("/Size 1 /W [1 1 1] /Index [2147483648 1]", "\x01\x09\x00")
 
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	if _, err := NewReader(bytes.NewReader(data), int64(len(data))); err != nil {
+	var err error
+	got := allocated(func() { err = openBytes(data) })
+	if err != nil {
 		t.Fatalf("NewReader: %v", err)
 	}
-	runtime.ReadMemStats(&after)
-	if got := after.TotalAlloc - before.TotalAlloc; got > 8<<20 {
+	if got > 8<<20 {
 		t.Errorf("opening a %d-byte file allocated %d MB", len(data), got>>20)
 	}
 }
@@ -156,8 +153,27 @@ func TestCyclicOutlineByReference(t *testing.T) {
 	b.WriteString("trailer\n<< /Size 2 /Root << /Outlines << /First 1 0 R >> >> >>\n")
 	fmt.Fprintf(&b, "startxref\n%d\n%%%%EOF\n", xrefOff)
 	r := openPDF(t, []byte(b.String()))
-	if n := countOutline(r.Outline()); n > 3 {
-		t.Errorf("outline has %d nodes, want the single entry visited once", n)
+	o := r.Outline()
+	if n := countOutline(o); n != 2 || o.Child[0].Title != "loop" {
+		t.Errorf("outline = %+v, want the single entry visited once", o)
+	}
+}
+
+// TestOutlineAtNodeCap verifies that an outline of exactly maxOutlineNodes
+// items keeps every one.
+func TestOutlineAtNodeCap(t *testing.T) {
+	var next object
+	for range maxOutlineNodes {
+		item := dict{name("Title"): "t"}
+		if next != nil {
+			item[name("Next")] = next
+		}
+		next = item
+	}
+	r := &Reader{}
+	r.trailer = dict{name("Root"): dict{name("Outlines"): dict{name("First"): next}}}
+	if got := len(r.Outline().Child); got != maxOutlineNodes {
+		t.Errorf("outline has %d items, want %d", got, maxOutlineNodes)
 	}
 }
 
