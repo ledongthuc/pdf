@@ -1381,6 +1381,9 @@ func decryptString(key []byte, useAES bool, ptr objptr, x string) string {
 
 		stream := cipher.NewCBCDecrypter(block, iv)
 		stream.CryptBlocks(s, s)
+		if len(s) > 0 {
+			s = append(s[:len(s)-aes.BlockSize], unpadPKCS7(s[len(s)-aes.BlockSize:])...)
+		}
 		x = string(s)
 	} else {
 		c, _ := rc4.NewCipher(key)
@@ -1401,7 +1404,7 @@ func decryptStream(key []byte, useAES bool, ptr objptr, rd io.Reader) io.Reader 
 		iv := make([]byte, 16)
 		io.ReadFull(rd, iv)
 		cbc := cipher.NewCBCDecrypter(cb, iv)
-		rd = &cbcReader{cbc: cbc, rd: rd, buf: make([]byte, 16)}
+		rd = newCBCReader(cbc, rd)
 	} else {
 		c, _ := rc4.NewCipher(key)
 		rd = &cipher.StreamReader{S: c, R: rd}
@@ -1409,23 +1412,82 @@ func decryptStream(key []byte, useAES bool, ptr objptr, rd io.Reader) io.Reader 
 	return rd
 }
 
+// cbcReader decrypts an AES-CBC stream and removes the PKCS#7 padding
+// (PDF 32000-1:2008 7.6.2) from its final block. It keeps one block of
+// ciphertext in hand, because only the block after it tells whether a block
+// is the last one.
 type cbcReader struct {
 	cbc  cipher.BlockMode
 	rd   io.Reader
-	buf  []byte
-	pend []byte
+	cur  []byte // ciphertext of the block to be released next
+	next []byte // lookahead block
+	have bool   // cur holds a block
+	pend []byte // decrypted bytes not yet returned
+	err  error  // returned once pend is drained
+}
+
+func newCBCReader(cbc cipher.BlockMode, rd io.Reader) *cbcReader {
+	bs := cbc.BlockSize()
+	return &cbcReader{cbc: cbc, rd: rd, cur: make([]byte, bs), next: make([]byte, bs)}
 }
 
 func (r *cbcReader) Read(b []byte) (n int, err error) {
-	if len(r.pend) == 0 {
-		_, err = io.ReadFull(r.rd, r.buf)
-		if err != nil {
-			return 0, err
+	for len(r.pend) == 0 {
+		if r.err != nil {
+			return 0, r.err
 		}
-		r.cbc.CryptBlocks(r.buf, r.buf)
-		r.pend = r.buf
+		r.fill()
 	}
 	n = copy(b, r.pend)
 	r.pend = r.pend[n:]
 	return n, nil
+}
+
+// fill decrypts the next block into pend, or sets err at the end of the
+// stream.
+func (r *cbcReader) fill() {
+	if !r.have {
+		if _, err := io.ReadFull(r.rd, r.cur); err != nil {
+			// io.EOF here means an empty stream; a partial block comes
+			// back as io.ErrUnexpectedEOF.
+			r.err = err
+			return
+		}
+		r.have = true
+	}
+	_, err := io.ReadFull(r.rd, r.next)
+	switch err {
+	case nil:
+		r.cbc.CryptBlocks(r.cur, r.cur)
+		r.pend = r.cur
+		// cur is now owned by pend; read the next block into the old one.
+		r.cur, r.next = r.next, r.cur
+	case io.EOF:
+		// cur is the last block: strip its padding.
+		r.cbc.CryptBlocks(r.cur, r.cur)
+		r.pend = unpadPKCS7(r.cur)
+		r.have = false
+		r.err = io.EOF
+	default:
+		r.err = err
+	}
+}
+
+// unpadPKCS7 removes PKCS#7 padding from the final block. Some writers
+// leave the padding out; a block whose tail is not valid padding is
+// returned whole rather than rejected.
+func unpadPKCS7(block []byte) []byte {
+	if len(block) == 0 {
+		return block
+	}
+	p := int(block[len(block)-1])
+	if p == 0 || p > len(block) {
+		return block
+	}
+	for _, c := range block[len(block)-p:] {
+		if int(c) != p {
+			return block
+		}
+	}
+	return block[:len(block)-p]
 }
