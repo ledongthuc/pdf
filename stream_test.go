@@ -50,6 +50,11 @@ func TestPNGUpReaderRejectsBadFilter(t *testing.T) {
 	}
 }
 
+func pkcs7Pad(b []byte) []byte {
+	p := aes.BlockSize - len(b)%aes.BlockSize
+	return append(append([]byte{}, b...), bytes.Repeat([]byte{byte(p)}, p)...)
+}
+
 func TestCBCReader(t *testing.T) {
 	key := bytes.Repeat([]byte{0x33}, 16)
 	block, err := aes.NewCipher(key)
@@ -57,16 +62,77 @@ func TestCBCReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	iv := bytes.Repeat([]byte{0x05}, 16)
-	plaintext := []byte("abcdefghijklmnopabcdefghijklmnop") // 32 bytes (2 blocks)
-	ct := make([]byte, len(plaintext))
-	cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, plaintext)
 
-	r := &cbcReader{
-		cbc: cipher.NewCBCDecrypter(block, iv),
-		rd:  bytes.NewReader(ct),
-		buf: make([]byte, 16),
+	decrypt := func(ct []byte) ([]byte, error) {
+		return io.ReadAll(newCBCReader(cipher.NewCBCDecrypter(block, iv), bytes.NewReader(ct)))
 	}
-	got, err := io.ReadAll(r)
+	encrypt := func(pt []byte) []byte {
+		ct := make([]byte, len(pt))
+		cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, pt)
+		return ct
+	}
+
+	for _, plaintext := range []string{
+		"",
+		"a",
+		"abcdefghijklmno",                   // 15 bytes: one byte of padding
+		"abcdefghijklmnop",                  // 16 bytes: a whole block of padding
+		"abcdefghijklmnopabcdefghijklmnopq", // 33 bytes: three blocks
+	} {
+		got, err := decrypt(encrypt(pkcs7Pad([]byte(plaintext))))
+		if err != nil {
+			t.Fatalf("%q: ReadAll: %v", plaintext, err)
+		}
+		if string(got) != plaintext {
+			t.Fatalf("decrypted = %q, want %q", got, plaintext)
+		}
+	}
+
+	// A final block without valid padding is returned whole.
+	unpadded := []byte("abcdefghijklmnopabcdefghijklmnop")
+	got, err := decrypt(encrypt(unpadded))
+	if err != nil {
+		t.Fatalf("unpadded: ReadAll: %v", err)
+	}
+	if !bytes.Equal(got, unpadded) {
+		t.Fatalf("unpadded: decrypted = %q, want %q", got, unpadded)
+	}
+
+	// A partial trailing block is an error.
+	if _, err := decrypt(encrypt(pkcs7Pad([]byte("abc")))[:10]); err != io.ErrUnexpectedEOF {
+		t.Fatalf("truncated: err = %v, want io.ErrUnexpectedEOF", err)
+	}
+}
+
+func TestUnpadPKCS7(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"abcdefghijklmno\x01", "abcdefghijklmno"},
+		{"abcdefghijkl\x04\x04\x04\x04", "abcdefghijkl"},
+		{strings.Repeat("\x10", 16), ""},
+		{"abcdefghijklmno\x00", "abcdefghijklmno\x00"}, // zero is not a pad length
+		{"abcdefghijklmno\x11", "abcdefghijklmno\x11"}, // longer than the block
+		{"abcdefghijkl\x01\x04\x04\x04", "abcdefghijkl\x01\x04\x04\x04"},
+	} {
+		if got := string(unpadPKCS7([]byte(tc.in))); got != tc.want {
+			t.Errorf("unpadPKCS7(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestDecryptStreamAESStripsPadding(t *testing.T) {
+	key := bytes.Repeat([]byte{0x42}, 16)
+	ptr := objptr{id: 9, gen: 0}
+	block, err := aes.NewCipher(cryptKey(key, true, ptr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	iv := bytes.Repeat([]byte{0x07}, 16)
+	plaintext := []byte("BT /F1 12 Tf (Hello) Tj ET")
+	padded := pkcs7Pad(plaintext)
+	ct := make([]byte, len(padded))
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, padded)
+
+	got, err := io.ReadAll(decryptStream(key, true, ptr, bytes.NewReader(append(iv, ct...))))
 	if err != nil {
 		t.Fatalf("ReadAll: %v", err)
 	}
@@ -131,6 +197,25 @@ func TestDecryptStringAESRoundTrip(t *testing.T) {
 	sealed := string(append(append([]byte{}, iv...), ct...))
 	if got := decryptString(key, true, ptr, sealed); got != string(plaintext) {
 		t.Fatalf("round trip = %q, want %q", got, plaintext)
+	}
+}
+
+func TestDecryptStringAESStripsPadding(t *testing.T) {
+	key := bytes.Repeat([]byte{0x42}, 16)
+	ptr := objptr{id: 7, gen: 2}
+	block, err := aes.NewCipher(cryptKey(key, true, ptr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	iv := bytes.Repeat([]byte{0x01}, 16)
+	for _, plaintext := range []string{"", "Title", "0123456789abcdef", "0123456789abcdefXYZ"} {
+		padded := pkcs7Pad([]byte(plaintext))
+		ct := make([]byte, len(padded))
+		cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, padded)
+		sealed := string(append(append([]byte{}, iv...), ct...))
+		if got := decryptString(key, true, ptr, sealed); got != plaintext {
+			t.Fatalf("decrypted = %q, want %q", got, plaintext)
+		}
 	}
 }
 
