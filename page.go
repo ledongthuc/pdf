@@ -264,6 +264,12 @@ func (f *Font) Encoder() TextEncoding {
 }
 
 func (f Font) getEncoder() TextEncoding {
+	// A /ToUnicode CMap, when present, wins over /Encoding (PDF 32000-1, 9.10.2).
+	if tu := f.V.Key("ToUnicode"); tu.Kind() == Stream {
+		if m := readCmap(tu); m != nil {
+			return m
+		}
+	}
 	// TODO: prefer ToUnicode when present
 	enc := f.V.Key("Encoding")
 	switch enc.Kind() {
