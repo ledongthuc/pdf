@@ -242,13 +242,48 @@ func (f Font) Widths() []float64 {
 }
 
 // Width returns the width of the given code point.
+// In a composite font with an Identity encoding, the code point is a CID.
 func (f Font) Width(code int) float64 {
+	if f.cidKeyed() {
+		return cidWidth(f.V.Key("DescendantFonts").Index(0), code)
+	}
 	first := f.FirstChar()
 	last := f.LastChar()
 	if code < first || last < code {
 		return 0
 	}
 	return f.V.Key("Widths").Index(code - first).Float64()
+}
+
+// cidKeyed reports whether f is a composite font whose two-byte character
+// codes are its CIDs, as under the Identity-H and Identity-V encodings.
+func (f Font) cidKeyed() bool {
+	enc := f.V.Key("Encoding").Name()
+	return f.V.Key("Subtype").Name() == "Type0" && (enc == "Identity-H" || enc == "Identity-V")
+}
+
+// cidWidth returns the width of cid in the CIDFont dictionary font: from its
+// W array, or else its DW default (PDF 32000-1:2008, 9.7.4.3).
+func cidWidth(font Value, cid int) float64 {
+	w := font.Key("W")
+	for i := 0; i < w.Len(); {
+		first := int(w.Index(i).Int64())
+		if x := w.Index(i + 1); x.Kind() == Array { // first [w1 w2 ...]
+			if first <= cid && cid < first+x.Len() {
+				return x.Index(cid - first).Float64()
+			}
+			i += 2
+		} else { // first last w
+			if first <= cid && cid <= int(x.Int64()) {
+				return w.Index(i + 2).Float64()
+			}
+			i += 3
+		}
+	}
+	if dw := font.Key("DW"); dw.Kind() != Null {
+		return dw.Float64()
+	}
+	return 1000
 }
 
 // Encoder returns the encoding between font code point sequences and UTF-8.
@@ -264,7 +299,14 @@ func (f *Font) Encoder() TextEncoding {
 }
 
 func (f Font) getEncoder() TextEncoding {
-	// TODO: prefer ToUnicode when present
+	// A ToUnicode CMap maps codes straight to Unicode, so it wins over the
+	// Encoding (PDF 32000-1:2008, 9.10.2). Skia, for one, names the glyphs
+	// of its Type 3 fonts /g1, /g2, ..., which map to no character.
+	if toUnicode := f.V.Key("ToUnicode"); toUnicode.Kind() == Stream {
+		if m := readCmap(toUnicode); m != nil {
+			return m
+		}
+	}
 	enc := f.V.Key("Encoding")
 	switch enc.Kind() {
 	case Name:
@@ -714,7 +756,7 @@ func (p Page) GetPlainText(fonts map[string]*Font) (result string, err error) {
 		case "BT": // add a space between text objects
 			showText("\n")
 		case "T*": // move to start of next line
-			showEncodedText("\n")
+			showText("\n")
 		case "Tf": // set text font and size
 			if len(args) != 2 {
 				panic("bad TL")
@@ -951,23 +993,32 @@ func (p Page) Content() Content {
 	}
 
 	var text []Text
+	// add adds s at the current text position, w0 thousandths of a text
+	// space unit wide.
+	add := func(s string, w0 float64) {
+		f := g.Tf.BaseFont()
+		if i := strings.Index(f, "+"); i >= 0 {
+			f = f[i+1:]
+		}
+
+		Trm := matrix{{g.Tfs * g.Th, 0, 0}, {0, g.Tfs, 0}, {0, g.Trise, 1}}.mul(g.Tm).mul(g.CTM)
+		text = append(text, Text{f, Trm[0][0], Trm[2][0], Trm[2][1], w0 / 1000 * Trm[0][0], s})
+	}
 	showText := func(s string) {
-		n := 0
-		decoded := enc.Decode(s)
-		for _, ch := range decoded {
-			var w0 float64
-			if n < len(s) {
-				w0 = g.Tf.Width(int(s[n]))
-			}
-			n++
-
-			f := g.Tf.BaseFont()
-			if i := strings.Index(f, "+"); i >= 0 {
-				f = f[i+1:]
-			}
-
-			Trm := matrix{{g.Tfs * g.Th, 0, 0}, {0, g.Tfs, 0}, {0, g.Trise, 1}}.mul(g.Tm).mul(g.CTM)
-			text = append(text, Text{f, Trm[0][0], Trm[2][0], Trm[2][1], w0 / 1000 * Trm[0][0], string(ch)})
+		// Show s one character code at a time. A code is one byte in a
+		// simple font and two in a CID-keyed one. In other composite fonts
+		// the code length depends on the CMap, so s is shown whole.
+		n := 1
+		if g.Tf.cidKeyed() {
+			n = 2
+		} else if g.Tf.V.Key("Subtype").Name() == "Type0" {
+			n = len(s)
+		}
+		for len(s) > 0 {
+			code := s[:min(n, len(s))]
+			s = s[len(code):]
+			w0 := g.Tf.Width(int(beUint(code)))
+			add(decodeText(enc, code), w0)
 
 			tx := w0/1000*g.Tfs + g.Tc
 			tx *= g.Th
@@ -1115,7 +1166,9 @@ func (p Page) Content() Content {
 					g.Tm = matrix{{1, 0, 0}, {0, 1, 0}, {tx, 0, 1}}.mul(g.Tm)
 				}
 			}
-			showText("\n")
+			// End the array with a line break. It is not a character code
+			// of the font, so it is not decoded and takes no space.
+			add("\n", 0)
 
 		case "TL": // set text leading
 			if len(args) != 1 {
