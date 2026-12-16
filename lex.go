@@ -569,13 +569,13 @@ func isDelim(b byte) bool {
 func (b *buffer) readInlineImage() dict {
 	x := make(dict)
 	// read from BI's next token to ID
+	// similar to readDict
 	for {
 		tok := b.readToken()
 		if tok == nil || tok == keyword("ID") {
 			break
 		}
 		if tok == io.EOF {
-			tok = b.readToken()
 			break
 		}
 		n, ok := tok.(name)
