@@ -93,7 +93,7 @@ Reading:
 				continue
 			case "BI":
 				obj := b.readInlineImage()
-				stk.Push(Value{nil, objptr{}, obj})
+				stk.Push(Value{data: obj})
 				do(&stk, string(kw))
 				continue
 			case "dict":
