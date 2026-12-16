@@ -157,6 +157,21 @@ func TestReadInlineImage(t *testing.T) {
 			data: []byte("BI /W 3 /H 1 ID  EI EI"),
 			want: dict{name("W"): int64(3), name("H"): int64(1), name("ID"): ""},
 		},
+		{
+			name: `normal case: EI in image data, but has L`,
+			data: []byte("BI /W 3 /H 1 /L 3 ID  EI EI"),
+			want: dict{name("W"): int64(3), name("H"): int64(1), name("L"): int64(3), name("ID"): " EI"},
+		},
+		{
+			name: `malformed data: L is not an integer`,
+			data: []byte("BI /W 3 /H 1 /L 0.1 /Length 3 ID  EI EI"),
+			want: dict{name("W"): int64(3), name("H"): int64(1), name("L"): 0.1, name("Length"): int64(3), name("ID"): " EI"},
+		},
+		{
+			name: `malformed data: L and Length are not integers`,
+			data: []byte("BI /W 3 /H 1 /L 0.1 /Length 2.0 ID a EI"),
+			want: dict{name("W"): int64(3), name("H"): int64(1), name("L"): 0.1, name("Length"): 2.0, name("ID"): "a"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := bytes.NewReader(tc.data)

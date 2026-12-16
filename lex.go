@@ -594,6 +594,15 @@ func (b *buffer) readInlineImage() dict {
 		return x
 	}
 
+	// Length (or L) is a new feature in PDF 2.0. Although 2.0 is the newer
+	// version, 1.7 is more widely used. Therefore, the vast majority of
+	// inline images in PDFs do not have a "Length" entry.
+	l, _ := x[name("L")].(int64)
+	if l == 0 {
+		l, _ = x[name("Length")].(int64)
+	}
+	limit := int(l) + 3
+
 	// read the raw image bytes of ID
 	tmp := b.tmp[:0]
 	for {
@@ -602,7 +611,7 @@ func (b *buffer) readInlineImage() dict {
 			break
 		}
 		tmp = append(tmp, c)
-		if len(tmp) >= 3 && isSpace(tmp[len(tmp)-3]) && tmp[len(tmp)-2] == 'E' && tmp[len(tmp)-1] == 'I' {
+		if len(tmp) >= limit && isSpace(tmp[len(tmp)-3]) && tmp[len(tmp)-2] == 'E' && tmp[len(tmp)-1] == 'I' {
 			tmp = tmp[:len(tmp)-3] // remove the trailing "\nEI"
 			break
 		}
