@@ -565,3 +565,58 @@ func isDelim(b byte) bool {
 	}
 	return false
 }
+
+func (b *buffer) readInlineImage() dict {
+	x := make(dict)
+	// read from BI's next token to ID
+	// similar to readDict
+	for {
+		tok := b.readToken()
+		if tok == nil || tok == keyword("ID") {
+			break
+		}
+		if tok == io.EOF {
+			break
+		}
+		n, ok := tok.(name)
+		if !ok {
+			if DebugOn {
+				fmt.Printf("DEBUG: %T(%v)\n. Skip dict", tok, tok)
+			}
+			b.errorf("unexpected non-name key %T(%v) parsing dictionary", tok, tok)
+			continue
+		}
+		x[n] = b.readObject()
+	}
+	// consume the single white-space character after "ID"
+	if c := b.readByte(); !isSpace(c) {
+		b.unreadByte()
+		return x
+	}
+
+	// Length (or L) is a new feature in PDF 2.0. Although 2.0 is the newer
+	// version, 1.7 is more widely used. Therefore, the vast majority of
+	// inline images in PDFs do not have a "Length" entry.
+	l, _ := x[name("L")].(int64)
+	if l == 0 {
+		l, _ = x[name("Length")].(int64)
+	}
+	limit := int(l) + 3
+
+	// read the raw image bytes of ID
+	tmp := b.tmp[:0]
+	for {
+		c := b.readByte()
+		if b.eof {
+			break
+		}
+		tmp = append(tmp, c)
+		if len(tmp) >= limit && isSpace(tmp[len(tmp)-3]) && tmp[len(tmp)-2] == 'E' && tmp[len(tmp)-1] == 'I' {
+			tmp = tmp[:len(tmp)-3] // remove the trailing "\nEI"
+			break
+		}
+	}
+	x[name("ID")] = string(tmp)
+	b.tmp = tmp
+	return x
+}
