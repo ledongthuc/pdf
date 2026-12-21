@@ -80,13 +80,15 @@ var DebugOn = false
 
 // A Reader is a single PDF file open for reading.
 type Reader struct {
-	f          io.ReaderAt
-	end        int64
-	xref       *xrefTable
-	trailer    dict
-	trailerptr objptr
-	key        []byte
-	useAES     bool
+	f              io.ReaderAt
+	end            int64
+	xref           *xrefTable
+	trailer        dict
+	trailerptr     objptr
+	key            []byte
+	useAES         bool
+	clearMetadata  bool
+	copyRestricted bool
 }
 
 type xref struct {
@@ -334,8 +336,10 @@ func NewReaderEncrypted(f io.ReaderAt, size int64, pw func() string) (r *Reader,
 		if next == "" {
 			break
 		}
-		if r.initEncrypt(next) == nil {
+		if err = r.initEncrypt(next); err == nil {
 			return r, nil
+		} else if err != ErrInvalidPassword {
+			return nil, err
 		}
 	}
 	return nil, err
@@ -1080,8 +1084,8 @@ func (v Value) Reader() io.ReadCloser {
 	}
 	var rd io.Reader
 	rd = io.NewSectionReader(v.r.f, x.offset, streamLen)
-	if v.r.key != nil {
-		rd = decryptStream(v.r.key, v.r.useAES, x.ptr, rd)
+	if v.r.key != nil && !(v.r.clearMetadata && v.Key("Type").Name() == "Metadata") {
+		rd = decryptStream(v.r.key, v.r.useAES, x.ptr, rd, streamLen)
 	}
 	filter := v.Key("Filter")
 	param := v.Key("DecodeParms")
@@ -1210,6 +1214,9 @@ func (r *Reader) initEncrypt(password string) error {
 	if encrypt["Filter"] != name("Standard") {
 		return fmt.Errorf("unsupported PDF: encryption filter %v", objfmt(encrypt["Filter"]))
 	}
+	if encrypt["V"] == int64(5) {
+		return r.initAES256(encrypt, password)
+	}
 	n, _ := encrypt["Length"].(int64)
 	if n == 0 {
 		n = minKeyBits
@@ -1313,7 +1320,9 @@ func (r *Reader) initEncrypt(password string) error {
 
 var ErrInvalidPassword = fmt.Errorf("encrypted PDF: invalid password")
 
-func okayV4(encrypt dict) bool {
+func okayV4(encrypt dict) bool { return standardAESFilter(encrypt, "AESV2", 16) }
+
+func standardAESFilter(encrypt dict, method name, length int64) bool {
 	cf, ok := encrypt["CF"].(dict)
 	if !ok {
 		return false
@@ -1336,16 +1345,20 @@ func okayV4(encrypt dict) bool {
 	if cfparam["AuthEvent"] != nil && cfparam["AuthEvent"] != name("DocOpen") {
 		return false
 	}
-	if cfparam["Length"] != nil && cfparam["Length"] != int64(16) {
+	if cfparam["Length"] != nil && cfparam["Length"] != length {
 		return false
 	}
-	if cfparam["CFM"] != name("AESV2") {
+	if cfparam["CFM"] != method {
 		return false
 	}
 	return true
 }
 
 func cryptKey(key []byte, useAES bool, ptr objptr) []byte {
+	// AESV3 uses the file key directly for every object.
+	if useAES && len(key) == 32 {
+		return key
+	}
 	h := md5.New()
 	h.Write(key)
 	h.Write([]byte{byte(ptr.id), byte(ptr.id >> 8), byte(ptr.id >> 16), byte(ptr.gen), byte(ptr.gen >> 8)})
@@ -1381,6 +1394,13 @@ func decryptString(key []byte, useAES bool, ptr objptr, x string) string {
 
 		stream := cipher.NewCBCDecrypter(block, iv)
 		stream.CryptBlocks(s, s)
+		if len(key) == 32 {
+			var err error
+			s, err = unpadAES256(s)
+			if err != nil {
+				panic(err)
+			}
+		}
 		x = string(s)
 	} else {
 		c, _ := rc4.NewCipher(key)
@@ -1391,7 +1411,7 @@ func decryptString(key []byte, useAES bool, ptr objptr, x string) string {
 	return x
 }
 
-func decryptStream(key []byte, useAES bool, ptr objptr, rd io.Reader) io.Reader {
+func decryptStream(key []byte, useAES bool, ptr objptr, rd io.Reader, size int64) io.Reader {
 	key = cryptKey(key, useAES, ptr)
 	if useAES {
 		cb, err := aes.NewCipher(key)
@@ -1399,9 +1419,18 @@ func decryptStream(key []byte, useAES bool, ptr objptr, rd io.Reader) io.Reader 
 			panic("AES: " + err.Error())
 		}
 		iv := make([]byte, 16)
-		io.ReadFull(rd, iv)
+		if _, err := io.ReadFull(rd, iv); err != nil {
+			return &errorReadCloser{err}
+		}
 		cbc := cipher.NewCBCDecrypter(cb, iv)
-		rd = &cbcReader{cbc: cbc, rd: rd, buf: make([]byte, 16)}
+		reader := &cbcReader{cbc: cbc, rd: rd, buf: make([]byte, 16)}
+		if len(key) == 32 {
+			if size < 32 || size%16 != 0 {
+				return &errorReadCloser{fmt.Errorf("malformed PDF: invalid AES-256 stream length")}
+			}
+			reader.paddedBytes = size - 16
+		}
+		rd = reader
 	} else {
 		c, _ := rc4.NewCipher(key)
 		rd = &cipher.StreamReader{S: c, R: rd}
@@ -1410,10 +1439,11 @@ func decryptStream(key []byte, useAES bool, ptr objptr, rd io.Reader) io.Reader 
 }
 
 type cbcReader struct {
-	cbc  cipher.BlockMode
-	rd   io.Reader
-	buf  []byte
-	pend []byte
+	cbc         cipher.BlockMode
+	rd          io.Reader
+	buf         []byte
+	pend        []byte
+	paddedBytes int64 // remaining ciphertext for AESV3 streams
 }
 
 func (r *cbcReader) Read(b []byte) (n int, err error) {
@@ -1424,6 +1454,18 @@ func (r *cbcReader) Read(b []byte) (n int, err error) {
 		}
 		r.cbc.CryptBlocks(r.buf, r.buf)
 		r.pend = r.buf
+		if r.paddedBytes > 0 {
+			r.paddedBytes -= aes.BlockSize
+			if r.paddedBytes == 0 {
+				r.pend, err = unpadAES256(r.buf)
+				if err != nil {
+					return 0, err
+				}
+				if len(r.pend) == 0 {
+					return 0, io.EOF
+				}
+			}
+		}
 	}
 	n = copy(b, r.pend)
 	r.pend = r.pend[n:]
